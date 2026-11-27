@@ -90,6 +90,18 @@ Interactive Swagger UI is available at `http://127.0.0.1:8000/docs` when the bac
 
 ---
 
+## Security Architecture
+
+- **Authentication & Password Hashing**: Passwords are hashed using `bcrypt` (12 salt rounds, 8–72 byte length + letter/digit complexity enforced). Stateless JWTs include `iss` (`talentpulse-api`), `iat`, and `exp` claims.
+- **Fail-Fast Secret Management**: In `ENVIRONMENT=production`, startup fails immediately if `JWT_SECRET_KEY` is missing, shorter than 32 characters, or uses the example placeholder; in development, an ephemeral 256-bit secret is generated automatically.
+- **Role-Based Access Control (RBAC) & Ownership**: Every protected route enforces `candidate` or `hr` role plus resource ownership (`job.hr_id`, `resume.candidate_id`). Deactivated jobs are hidden from public/candidate listings and direct lookups (`404`).
+- **XSS & Input Sanitization**: All user-supplied text fields and filenames pass through `sanitize_text()` (`backend/app/security.py`) to strip `<script>`/`<style>` blocks, HTML tags, dangerous URI schemes (`javascript:`, `data:text/html`), and control characters.
+- **Sliding-Window Rate Limiting**: In-memory per-IP rate limits protect `/api/auth/login` (`10/min`), `/api/auth/register` (`5/min`), `/api/resumes` (`15/min`), `/api/ai/analyze` (`20/min`), and all `/api/*` endpoints (`180/min` global) with `429` + `Retry-After`.
+- **Security Headers & CORS**: `SecurityHeadersMiddleware` sets `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Content-Security-Policy`, `Referrer-Policy`, `Permissions-Policy`, `Cache-Control: no-store` on `/api/auth/*`, and `HSTS` in production. CORS rejects wildcard `*` origins and restricts methods/headers.
+- **Production Hardening & File Safety**: `debug=False`, `/docs`/`/redoc`/`/openapi.json` and demo seeding are disabled in `ENVIRONMENT=production`, unhandled errors return generic `500` responses, and resume downloads verify path containment inside `UPLOAD_DIR` with `Content-Disposition: attachment`.
+
+---
+
 ## AI Services & Estimated Running Cost
 
 - **Default Mode (`LLM_PROVIDER=none`)**: Uses the built-in deterministic NLP + skill taxonomy engine (`local-nlp`). **Estimated cost: \$0.00 / month** (0 external API calls).
