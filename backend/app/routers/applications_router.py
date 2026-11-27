@@ -5,12 +5,14 @@ from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session, joinedload
 
 from ..auth import get_current_user, require_candidate, require_hr
+from ..config import get_settings
 from ..database import get_db
 from ..models import Application, ApplicationStatusHistory, Job, Resume, User
 from ..schemas import ApplicationCreate, ApplicationHistoryOut, ApplicationOut, ApplicationStatusUpdate
 from ..services.ai_analyzer import analyze_resume_against_job
 
 router = APIRouter(prefix="/api/applications", tags=["Applications"])
+settings = get_settings()
 
 
 def _serialize_application(app: Application) -> ApplicationOut:
@@ -248,9 +250,15 @@ def download_application_resume(
     if not (is_candidate_owner or is_hr_owner):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
 
-    file_path = Path(app.resume.stored_path)
-    if not file_path.exists():
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resume file not found on disk")
+    upload_root = settings.upload_path.resolve()
+    file_path = Path(app.resume.stored_path).resolve()
+    if not file_path.is_relative_to(upload_root) or not file_path.exists():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resume file not found")
 
-    return FileResponse(path=str(file_path), filename=app.resume.filename, media_type="application/pdf")
+    return FileResponse(
+        path=str(file_path),
+        filename=Path(app.resume.filename).name,
+        media_type="application/pdf",
+        content_disposition_type="attachment",
+    )
 

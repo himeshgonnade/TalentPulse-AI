@@ -9,6 +9,7 @@ from ..config import get_settings
 from ..database import get_db
 from ..models import Application, Resume, User
 from ..schemas import ResumeOut
+from ..security import rate_limit, sanitize_text
 from ..services.pdf_parser import compute_sha256, parse_pdf_resume
 
 router = APIRouter(prefix="/api/resumes", tags=["Resumes"])
@@ -30,7 +31,12 @@ def _serialize_resume(resume: Resume) -> ResumeOut:
     )
 
 
-@router.post("", response_model=ResumeOut, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "",
+    response_model=ResumeOut,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[rate_limit("resume_upload", max_requests=15, window_seconds=60)],
+)
 async def upload_resume(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
@@ -64,7 +70,7 @@ async def upload_resume(
 
     resume = Resume(
         candidate_id=current_candidate.id,
-        filename=Path(filename).name,
+        filename=sanitize_text(Path(filename).name, max_length=255) or "resume.pdf",
         stored_path=str(dest_path),
         file_hash=file_hash,
         raw_text=raw_text,

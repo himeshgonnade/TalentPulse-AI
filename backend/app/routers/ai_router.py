@@ -6,6 +6,7 @@ from ..auth import require_candidate
 from ..database import get_db
 from ..models import AIAnalysis, Application, Job, Resume, User
 from ..schemas import AIAnalysisOut, AnalyzeRequest, JobOut, JobRecommendationOut
+from ..security import rate_limit
 from ..services.ai_analyzer import (
     analyze_resume_against_job,
     compute_analysis_cache_key,
@@ -35,7 +36,11 @@ def _to_analysis_out(record: AIAnalysis, cached: bool) -> AIAnalysisOut:
     )
 
 
-@router.post("/analyze", response_model=AIAnalysisOut)
+@router.post(
+    "/analyze",
+    response_model=AIAnalysisOut,
+    dependencies=[rate_limit("ai_analyze", max_requests=20, window_seconds=60)],
+)
 def analyze_resume_for_job(
     payload: AnalyzeRequest,
     db: Session = Depends(get_db),
@@ -50,6 +55,8 @@ def analyze_resume_for_job(
     job = db.query(Job).filter(Job.id == payload.job_id).first()
     if not job:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found")
+    if not job.is_active:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="This job posting is no longer active.")
 
     cache_key = compute_analysis_cache_key(resume.file_hash, job.content_hash)
     existing = db.query(AIAnalysis).filter(AIAnalysis.cache_key == cache_key).first()

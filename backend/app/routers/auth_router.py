@@ -5,11 +5,17 @@ from ..auth import create_access_token, get_current_user, hash_password, verify_
 from ..database import get_db
 from ..models import User
 from ..schemas import TokenResponse, UserLogin, UserOut, UserRegister
+from ..security import rate_limit
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
 
 
-@router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/register",
+    response_model=TokenResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[rate_limit("auth_register", max_requests=5, window_seconds=60)],
+)
 def register(payload: UserRegister, db: Session = Depends(get_db)):
     email = payload.email.lower().strip()
     existing = db.query(User).filter(User.email == email).first()
@@ -34,7 +40,11 @@ def register(payload: UserRegister, db: Session = Depends(get_db)):
     return TokenResponse(access_token=token, user=UserOut.model_validate(user))
 
 
-@router.post("/login", response_model=TokenResponse)
+@router.post(
+    "/login",
+    response_model=TokenResponse,
+    dependencies=[rate_limit("auth_login", max_requests=10, window_seconds=60)],
+)
 def login(payload: UserLogin, db: Session = Depends(get_db)):
     email = payload.email.lower().strip()
     user = db.query(User).filter(User.email == email).first()

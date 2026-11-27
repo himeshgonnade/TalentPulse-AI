@@ -34,15 +34,12 @@ def _serialize_job(job: Job, applicant_count: int = 0, has_applied: bool = False
 
 @router.get("", response_model=List[JobOut])
 def list_jobs(
-    q: Optional[str] = Query(default=None, description="Search title, company, or skill"),
-    location: Optional[str] = Query(default=None),
-    active_only: bool = Query(default=True),
+    q: Optional[str] = Query(default=None, max_length=120, description="Search title, company, or skill"),
+    location: Optional[str] = Query(default=None, max_length=120),
     db: Session = Depends(get_db),
     current_user: Optional[User] = Depends(get_optional_user),
 ):
-    query = db.query(Job)
-    if active_only:
-        query = query.filter(Job.is_active.is_(True))
+    query = db.query(Job).filter(Job.is_active.is_(True))
     if location:
         query = query.filter(Job.location.ilike(f"%{location.strip()}%"))
 
@@ -104,6 +101,10 @@ def get_job(
     job = db.query(Job).filter(Job.id == job_id).first()
     if not job:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found")
+    if not job.is_active:
+        is_owner = current_user is not None and current_user.role == "hr" and current_user.id == job.hr_id
+        if not is_owner:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found")
 
     has_applied = False
     if current_user and current_user.role == "candidate":

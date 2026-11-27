@@ -12,8 +12,10 @@ os.environ["DATABASE_URL"] = f"sqlite:///{Path(_tmp_dir) / 'test.db'}"
 os.environ["UPLOAD_DIR"] = str(Path(_tmp_dir) / "uploads")
 os.environ["LLM_PROVIDER"] = "none"
 
+from app.config import Settings  # noqa: E402
 from app.database import Base, get_db  # noqa: E402
 from app.main import app  # noqa: E402
+from app.security import rate_limiter  # noqa: E402
 
 engine = create_engine(os.environ["DATABASE_URL"], connect_args={"check_same_thread": False})
 TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
@@ -32,6 +34,7 @@ app.dependency_overrides[get_db] = override_get_db
 
 @pytest.fixture(autouse=True)
 def setup_db():
+    rate_limiter.reset()
     Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)
     yield
@@ -244,8 +247,89 @@ def test_end_to_end_job_portal_workflow():
     assert my_apps.json()[0]["status"] == "Shortlisted"
     assert my_apps.json()[0]["hr_notes"] == "Strong FastAPI and Docker fit."
 
-    # 9. HR deactivates job -> cannot apply to inactive job
+    # 9. HR deactivates job -> hidden from candidate browse & direct GET
     deact = client.patch(f"/api/jobs/{job_id}/deactivate", headers=hr_headers)
     assert deact.status_code == 200
     assert deact.json()["is_active"] is False
+
+    hidden_get = client.get(f"/api/jobs/{job_id}", headers=cand_headers)
+    assert hidden_get.status_code == 404
+
+
+def test_security_headers_xss_sanitization_and_rate_limiting():
+    client = TestClient(app)
+
+    # 1. Security headers on health & auth
+    health = client.get("/api/health")
+    assert health.status_code == 200
+    assert health.headers["x-content-type-options"] == "nosniff"
+    assert health.headers["x-frame-options"] == "DENY"
+    assert "content-security-policy" in health.headers
+    assert health.headers["referrer-policy"] == "strict-origin-when-cross-origin"
+
+    # 2. Weak password rejected
+    weak_pw = client.post(
+        "/api/auth/register",
+        json={
+            "full_name": "Weak User",
+            "email": "weak@example.com",
+            "password": "short",
+            "role": "candidate",
+        },
+    )
+    assert weak_pw.status_code == 422
+
+    # 3. XSS payload sanitized on register & job creation
+    xss_hr = client.post(
+        "/api/auth/register",
+        json={
+            "full_name": "<script>alert(1)</script>Jane Recruiter",
+            "email": "jane@secure.io",
+            "password": "StrongPass123",
+            "role": "hr",
+            "company": "<b>SecureCorp</b>",
+        },
+    )
+    assert xss_hr.status_code == 201
+    assert "<script>" not in xss_hr.json()["user"]["full_name"]
+    assert "<b>" not in xss_hr.json()["user"]["company"]
+    assert xss_hr.headers.get("cache-control") == "no-store"
+
+    hr_headers = {"Authorization": f"Bearer {xss_hr.json()['access_token']}"}
+    xss_job = client.post(
+        "/api/jobs",
+        headers=hr_headers,
+        json={
+            "title": "<img src=x onerror=alert(1)>Security Engineer",
+            "company": "SecureCorp",
+            "location": "Remote",
+            "experience_required": "2 years",
+            "required_skills": ["Python", "<script>XSS</script>FastAPI"],
+            "description": "<script>steal()</script>Build secure backend APIs and monitor threats.",
+        },
+    )
+    assert xss_job.status_code == 201
+    assert "<img" not in xss_job.json()["title"]
+    assert "<script>" not in xss_job.json()["description"]
+
+    # 4. Rate limiting on login (>10 attempts/min returns 429)
+    for _ in range(10):
+        resp = client.post(
+            "/api/auth/login",
+            json={"email": "jane@secure.io", "password": "WrongPassword1"},
+        )
+        assert resp.status_code == 401
+
+    limited = client.post(
+        "/api/auth/login",
+        json={"email": "jane@secure.io", "password": "WrongPassword1"},
+    )
+    assert limited.status_code == 429
+    assert "retry-after" in limited.headers
+
+    # 5. Production mode refuses missing/weak JWT secret
+    prod_settings = Settings(ENVIRONMENT="production", JWT_SECRET_KEY="")
+    with pytest.raises(RuntimeError):
+        _ = prod_settings.effective_jwt_secret
+
 
